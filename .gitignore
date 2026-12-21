@@ -1,0 +1,7 @@
+# .NET build artifacts (giữ lại /libs/*.dll và /plugins/*.dll để minh chứng tái sử dụng nhị phân hộp đen)
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+*.log
