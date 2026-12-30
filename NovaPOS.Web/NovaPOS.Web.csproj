@@ -13,6 +13,7 @@
        Chỉ tham chiếu 2 tệp nhị phân COP.Contracts.dll & COP.Container.dll trong thư mục /libs
        và nạp động 8 cấu phần hộp đen trong thư mục /plugins tại thời gian chạy. -->
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.0" />
     <Reference Include="COP.Contracts">
       <HintPath>..\libs\COP.Contracts.dll</HintPath>
     </Reference>

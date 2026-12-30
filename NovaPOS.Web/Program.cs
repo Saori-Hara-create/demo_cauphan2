@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using COP.Container;
 using COP.Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -34,8 +36,102 @@ var catalog = new List<NovaProduct>
     new("MOU-PRO", "Chuột Ergonomic Pro 8K", 890000m, 0.20, "Phụ kiện", "Siêu nhẹ 58g · USB-C / 2.4GHz", 46)
 };
 
+string posDataDir = Path.Combine(projectRoot, "data");
+Directory.CreateDirectory(posDataDir);
+string posDbPath = Path.Combine(posDataDir, "novapos_store.db");
+string posConnStr = $"Data Source={posDbPath}";
 var shiftOrders = new List<ShiftReceiptRecord>();
 object syncLock = new();
+
+void InitPosDb()
+{
+    using SqliteConnection conn = new(posConnStr);
+    conn.Open();
+    using SqliteCommand cmd = conn.CreateCommand();
+    cmd.CommandText = """
+        CREATE TABLE IF NOT EXISTS ShiftReceipts (
+            Id INTEGER PRIMARY KEY AUTOINCREMENT,
+            OrderCode TEXT NOT NULL,
+            Timestamp TEXT NOT NULL,
+            CustomerName TEXT NOT NULL,
+            Tier TEXT NOT NULL,
+            Province TEXT NOT NULL,
+            Subtotal REAL NOT NULL,
+            DiscountAmount REAL NOT NULL,
+            TaxAmount REAL NOT NULL,
+            ShippingFee REAL NOT NULL,
+            GrandTotal REAL NOT NULL,
+            PaymentChannel TEXT NOT NULL,
+            TransactionId TEXT NOT NULL,
+            AuditId TEXT NOT NULL,
+            PricingId TEXT NOT NULL,
+            ShippingId TEXT NOT NULL,
+            PaymentId TEXT NOT NULL,
+            Status TEXT NOT NULL,
+            ItemsJson TEXT NOT NULL
+        );
+        """;
+    cmd.ExecuteNonQuery();
+
+    using SqliteCommand sel = conn.CreateCommand();
+    sel.CommandText = """
+        SELECT OrderCode, Timestamp, CustomerName, Tier, Province,
+               Subtotal, DiscountAmount, TaxAmount, ShippingFee, GrandTotal,
+               PaymentChannel, TransactionId, AuditId, PricingId, ShippingId, PaymentId, Status, ItemsJson
+        FROM ShiftReceipts
+        ORDER BY Id DESC
+        LIMIT 100;
+        """;
+    using SqliteDataReader r = sel.ExecuteReader();
+    while (r.Read())
+    {
+        var items = JsonSerializer.Deserialize<List<OrderLineItem>>(r.GetString(17)) ?? new List<OrderLineItem>();
+        shiftOrders.Add(new ShiftReceiptRecord(
+            r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
+            (decimal)r.GetDouble(5), (decimal)r.GetDouble(6), (decimal)r.GetDouble(7), (decimal)r.GetDouble(8), (decimal)r.GetDouble(9),
+            r.GetString(10), r.GetString(11), r.GetString(12), r.GetString(13), r.GetString(14), r.GetString(15), r.GetString(16), items
+        ));
+    }
+}
+
+void SaveShiftReceipt(ShiftReceiptRecord rec)
+{
+    using SqliteConnection conn = new(posConnStr);
+    conn.Open();
+    using SqliteCommand cmd = conn.CreateCommand();
+    cmd.CommandText = """
+        INSERT INTO ShiftReceipts (
+            OrderCode, Timestamp, CustomerName, Tier, Province,
+            Subtotal, DiscountAmount, TaxAmount, ShippingFee, GrandTotal,
+            PaymentChannel, TransactionId, AuditId, PricingId, ShippingId, PaymentId, Status, ItemsJson
+        ) VALUES (
+            $oc, $ts, $cn, $tier, $prov,
+            $sub, $disc, $tax, $ship, $grand,
+            $ch, $tx, $aud, $pId, $sId, $payId, $st, $items
+        );
+        """;
+    cmd.Parameters.AddWithValue("$oc", rec.OrderCode);
+    cmd.Parameters.AddWithValue("$ts", rec.Timestamp);
+    cmd.Parameters.AddWithValue("$cn", rec.CustomerName);
+    cmd.Parameters.AddWithValue("$tier", rec.Tier);
+    cmd.Parameters.AddWithValue("$prov", rec.Province);
+    cmd.Parameters.AddWithValue("$sub", (double)rec.Subtotal);
+    cmd.Parameters.AddWithValue("$disc", (double)rec.DiscountAmount);
+    cmd.Parameters.AddWithValue("$tax", (double)rec.TaxAmount);
+    cmd.Parameters.AddWithValue("$ship", (double)rec.ShippingFee);
+    cmd.Parameters.AddWithValue("$grand", (double)rec.GrandTotal);
+    cmd.Parameters.AddWithValue("$ch", rec.PaymentChannel);
+    cmd.Parameters.AddWithValue("$tx", rec.TransactionId);
+    cmd.Parameters.AddWithValue("$aud", rec.AuditId);
+    cmd.Parameters.AddWithValue("$pId", rec.PricingId);
+    cmd.Parameters.AddWithValue("$sId", rec.ShippingId);
+    cmd.Parameters.AddWithValue("$payId", rec.PaymentId);
+    cmd.Parameters.AddWithValue("$st", rec.Status);
+    cmd.Parameters.AddWithValue("$items", JsonSerializer.Serialize(rec.Items));
+    cmd.ExecuteNonQuery();
+}
+
+InitPosDb();
 
 WebApplication app = builder.Build();
 app.UseDefaultFiles();
@@ -124,7 +220,7 @@ app.MapPost("/api/pos/checkout", (NovaCheckoutRequest dto) =>
 
         if (result.Success)
         {
-            shiftOrders.Insert(0, new ShiftReceiptRecord(
+            var receipt = new ShiftReceiptRecord(
                 req.OrderCode,
                 ts,
                 req.CustomerName,
@@ -143,7 +239,9 @@ app.MapPost("/api/pos/checkout", (NovaCheckoutRequest dto) =>
                 paymentId,
                 "HOAN_TAT",
                 req.Items.ToList()
-            ));
+            );
+            shiftOrders.Insert(0, receipt);
+            SaveShiftReceipt(receipt);
         }
 
         return Results.Ok(new
